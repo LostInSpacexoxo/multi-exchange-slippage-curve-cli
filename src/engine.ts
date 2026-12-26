@@ -241,7 +241,7 @@ export function curve(
       const { ranking, split } = compare(books, s, target);
       return [
         ...ranking,
-        { venue: "consolidated" as const, market: "-", ...split },
+        { venue: "consolidated" as const, market: "multiple", ...split },
       ];
     }),
   );
