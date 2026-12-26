@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import nock from "nock";
-import { fetchBooks, venues } from "../dist/index.js";
+import { fetchBooks, venues, planSplit } from "../dist/index.js";
 
 process.env.NO_PROXY = "*";
 nock.disableNetConnect();
@@ -24,8 +24,36 @@ test("real SDKs use public routes and normalize ten book shapes", async () => {
     "/market/books": { code: "0", msg: "", data: [book] },
     "/api/v3/market/orderbook": { code: "00000", data: short },
   };
+  const settings = {
+    "/spot/currency_pairs/BTC_USDT": { amount_precision: 5 },
+    "/api/v2/symbols/BTC-USDT": {
+      code: "200000",
+      data: { baseIncrement: "0.00001" },
+    },
+    "/market/products/BTC-USDT": { base_increment: "0.00001" },
+    "/public/AssetPairs": {
+      error: [],
+      result: { XBTUSDT: { lot_decimals: 5 } },
+    },
+    "/settings/common/market-symbols": {
+      status: "ok",
+      data: [{ symbol: "btcusdt", ap: 5 }],
+    },
+    "/api/v3/exchangeInfo": {
+      symbols: [{ filters: [{ filterType: "LOT_SIZE", stepSize: "0.00001" }] }],
+    },
+    "/market/instruments-info": {
+      retCode: 0,
+      result: { list: [{ lotSizeFilter: { basePrecision: "0.00001" } }] },
+    },
+    "/public/instruments": { code: "0", msg: "", data: [{ lotSz: "0.00001" }] },
+    "/api/v3/market/instruments": {
+      code: "00000",
+      data: [{ symbol: "BTCUSDT", quantityPrecision: "5" }],
+    },
+  };
   const requests = [];
-  for (const [suffix, body] of Object.entries(responses)) {
+  for (const [suffix, body] of Object.entries({ ...responses, ...settings })) {
     nock(/https:\/\/.+/)
       .get((path) => path.split("?")[0].endsWith(suffix))
       .reply(function (path) {
@@ -56,9 +84,9 @@ test("real SDKs use public routes and normalize ten book shapes", async () => {
       if (body.type === "l2Book") assert.equal(body.coin, "@7");
       return [200, info[body.type]];
     });
-  const result = await fetchBooks("BTC/USDT");
+  const result = await fetchBooks("BTC/USDT", { trading: true });
   assert.deepEqual(result.errors, []);
-  assert.equal(requests.length, 13);
+  assert.equal(requests.length, 22);
   for (const [, headers] of requests)
     assert.doesNotMatch(
       Object.keys(headers).join(","),
@@ -69,6 +97,8 @@ test("real SDKs use public routes and normalize ten book shapes", async () => {
     venues,
   );
   for (const b of result.books) {
+    assert.equal(b.step, "0.00001");
+    assert.equal(planSplit([b], "sell", 50).orders[0].size, "0.50505");
     assert.deepEqual(b.bids, [[99, 2]]);
     assert.deepEqual(b.asks, [[101, 3]]);
   }

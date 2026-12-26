@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomBytes, generateKeyPairSync } from "node:crypto";
 import nock from "nock";
 import { venues, fetchBooks, planSplit } from "../dist/index.js";
-import { credentials, submit } from "../dist/private.js";
+import { credentials, submit, cancel } from "../dist/private.js";
 process.env.NO_PROXY = "*";
 nock.disableNetConnect();
 function setup(venue) {
@@ -97,6 +97,7 @@ for (const venue of venues)
         break;
       case "coinbase":
         assert.ok(h.authorization?.startsWith("Bearer "));
+        assert.match(h["user-agent"], /^cbnode\//);
         assert.match(b.client_order_id, /^cbnode/);
         assert.ok(b.order_configuration.sor_limit_ioc.limit_price);
         break;
@@ -121,6 +122,7 @@ for (const venue of venues)
         break;
       case "htx":
         assert.ok(q.Signature);
+        assert.equal(b.channel_code, "AA8568bd0c");
         assert.match(b["client-order-id"], /^AA8568bd0c/);
         assert.equal(b.type, "buy-ioc");
         break;
@@ -145,4 +147,42 @@ for (const venue of venues)
         assert.equal(b.force, "ioc");
         break;
     }
+  });
+
+const canceled = {
+  ...responses,
+  coinbase: { results: [{ success: true, order_id: id }] },
+  kraken: { error: [], result: { count: 1 } },
+  binance: { orderId: Number(id), status: "CANCELED" },
+  hyperliquid: {
+    status: "ok",
+    response: { type: "cancel", data: { statuses: ["success"] } },
+  },
+};
+for (const venue of venues)
+  test("cancel targets one ID: " + venue, async (t) => {
+    t.after(() => nock.cleanAll());
+    const auth = setup(venue);
+    const {
+      books: [book],
+    } = await fetchBooks("BTC/USDT", { fixture: true, exchanges: [venue] });
+    const method = ["gateio", "kucoin", "binance"].includes(venue)
+      ? "delete"
+      : "post";
+    let addressed = false;
+    nock(/https:\/\/.+/)
+      .persist()
+      .intercept(/.*/, method.toUpperCase())
+      .reply(function (path, raw) {
+        if (raw?.action?.type === "setReferrer")
+          return [200, { status: "ok", response: { type: "default" } }];
+        addressed = path.includes(id) || JSON.stringify(raw)?.includes(id);
+        return [200, canceled[venue]];
+      });
+    const ok = await cancel(
+      { venue, id, market: book.market, assetId: book.assetId },
+      auth,
+    ).catch(() => false);
+    assert.ok(addressed);
+    assert.equal(ok, true);
   });
